@@ -620,7 +620,7 @@ public static class ClaudeHook
             JsonObject root;
             // read directly: File.Exists also answers false when a distro's share or the file cannot be reached
             string? text;
-            try { text = SharedFile.ReadAllText(path); }
+            try { text = File.ReadAllText(path); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { text = null; }
             // a Linux symlink seen through \\wsl.localhost: writing would put a file with only the hooks in its place
             if (text is null && WslHookInstalls.UnreadableEntry(path))

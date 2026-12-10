@@ -62,16 +62,22 @@ internal static class SharedFile
 /// (#1559). The time and length come from metadata calls that hold no handle; any save changes the time, so a new
 /// sign-in is read on the next check. A file that changes between those calls and the read is read again next time.
 /// A file written in the last few seconds is not remembered: timestamps can be coarse (a few milliseconds on Linux, two
-/// seconds on FAT), and a second save of the same length within one tick would otherwise go unseen.
+/// seconds on FAT), and a second save of the same length within one tick would otherwise go unseen. A remembered text
+/// is used for at most 10 minutes, so a save that kept both the time and the length (a restored backup, a tool that
+/// sets the time back) is read within that time.
 /// </summary>
 internal sealed class SharedFileTextCache
 {
     private static readonly TimeSpan Settled = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, (DateTime Written, long Length, string Text)> _texts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (DateTime Written, long Length, DateTime ReadAt, string Text)> _texts = new(StringComparer.Ordinal);
 
     /// <summary>How many times a file was opened: a hook for tests.</summary>
     internal int Opens;
+
+    /// <summary>The clock for MaxAge and the settled check: a hook for tests.</summary>
+    internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
     /// <summary>Like SharedFile.ReadAllTextAsync, with the same exceptions, but an unchanged file is not opened.</summary>
     internal async Task<string> ReadAllTextAsync(string path, CancellationToken ct = default)
@@ -83,14 +89,17 @@ internal sealed class SharedFileTextCache
             throw new FileNotFoundException("The file is not there.", path);
         }
         var key = (info.LastWriteTimeUtc, info.Length);
+        var now = UtcNow();
         lock (_gate)
-            if (_texts.TryGetValue(path, out var known) && (known.Written, known.Length) == key) return known.Text;
-        var readAt = DateTime.UtcNow;
+            if (_texts.TryGetValue(path, out var known) && (known.Written, known.Length) == key
+                && now >= known.ReadAt && now - known.ReadAt < MaxAge) // a clock set back reads again too
+                return known.Text;
+        var readAt = now;
         Interlocked.Increment(ref Opens);
         var text = await SharedFile.ReadAllTextAsync(path, ct);
         lock (_gate)
         {
-            if (readAt - key.LastWriteTimeUtc > Settled) _texts[path] = (key.LastWriteTimeUtc, key.Length, text);
+            if (readAt - key.LastWriteTimeUtc > Settled) _texts[path] = (key.LastWriteTimeUtc, key.Length, readAt, text);
             else _texts.Remove(path);
         }
         return text;

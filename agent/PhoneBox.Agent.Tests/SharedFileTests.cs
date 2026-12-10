@@ -124,6 +124,30 @@ public sealed class SharedFileTextCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ARememberedTextIsUsedForAtMostMaxAge()
+    {
+        // a save that keeps both the time and the length is still read within MaxAge
+        var now = DateTime.UtcNow;
+        var cache = new SharedFileTextCache { UtcNow = () => now };
+        var written = now.AddMinutes(-30);
+        Save("token-1", written);
+        await cache.ReadAllTextAsync(File1);
+
+        now += SharedFileTextCache.MaxAge - TimeSpan.FromSeconds(1);
+        Save("token-2", written);
+        Assert.Equal("token-1", await cache.ReadAllTextAsync(File1));
+        Assert.Equal(1, cache.Opens);
+
+        now += TimeSpan.FromSeconds(1);
+        Assert.Equal("token-2", await cache.ReadAllTextAsync(File1));
+        Assert.Equal(2, cache.Opens);
+
+        now -= TimeSpan.FromMinutes(1); // a clock set back reads again as well
+        await cache.ReadAllTextAsync(File1);
+        Assert.Equal(3, cache.Opens);
+    }
+
+    [Fact]
     public async Task AFileWrittenJustNowIsReadEachTime()
     {
         // a coarse timestamp could hide a second save of the same length within the same tick
