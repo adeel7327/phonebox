@@ -242,9 +242,71 @@ public sealed class MacMediaTests
         var recoveredArt = monitor.ReadMacSystemMedia(template.Replace("__ART__", $$""" ,"kMRMediaRemoteNowPlayingInfoArtworkData":"{{pngTwo}}" """)).Item1!;
         Assert.Equal(3, recoveredArt.ArtId);
 
-        var clearedArt = monitor.ReadMacSystemMedia(template.Replace("__ART__", "")).Item1!;
+        // missing artwork for the same track is cleared once the gap outlasts the grace period
+        var t0 = DateTimeOffset.UtcNow;
+        var heldArt = monitor.ReadMacSystemMedia(template.Replace("__ART__", ""), t0).Item1!;
+        Assert.Equal(3, heldArt.ArtId);
+        var clearedArt = monitor.ReadMacSystemMedia(template.Replace("__ART__", ""), t0.AddSeconds(3)).Item1!;
         Assert.Equal(0, clearedArt.ArtId);
         Assert.Null(monitor.Art);
+    }
+
+    // Deezer republishes the same track without its artwork in about one reading of five; the cover must not blink
+    [Fact]
+    public void BriefMacArtworkGapKeepsTheCover()
+    {
+        var monitor = new MediaMonitor(NullLogger<MediaMonitor>.Instance);
+        var png = Convert.ToBase64String([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+        const string template = """{"kMRMediaRemoteNowPlayingInfoTitle":"__TITLE__","kMRMediaRemoteNowPlayingInfoClientBundleIdentifier":"com.deezer.deezer-desktop","kMRMediaRemoteNowPlayingInfoDuration":120,"kMRMediaRemoteNowPlayingInfoElapsedTime":10,"kMRMediaRemoteNowPlayingInfoPlaybackRate":1__ART__}""";
+        string Json(string title, bool art) => template.Replace("__TITLE__", title)
+            .Replace("__ART__", art ? $$""" ,"kMRMediaRemoteNowPlayingInfoArtworkData":"{{png}}" """ : "");
+        var t0 = DateTimeOffset.UtcNow;
+
+        Assert.Equal(1, monitor.ReadMacSystemMedia(Json("Track", true), t0).Item1!.ArtId);
+        var gap = monitor.ReadMacSystemMedia(Json("Track", false), t0.AddMilliseconds(500)).Item1!;
+        Assert.Equal(1, gap.ArtId);
+        Assert.NotNull(monitor.Art);
+        // the artwork coming back is the same picture: no new art id, so the phone does not reload it
+        Assert.Equal(1, monitor.ReadMacSystemMedia(Json("Track", true), t0.AddSeconds(1)).Item1!.ArtId);
+        // a later gap starts its own grace period
+        Assert.Equal(1, monitor.ReadMacSystemMedia(Json("Track", false), t0.AddSeconds(5)).Item1!.ArtId);
+
+        // a new track without artwork never shows the previous track's cover
+        var next = monitor.ReadMacSystemMedia(Json("Next track", false), t0.AddSeconds(6)).Item1!;
+        Assert.Equal(0, next.ArtId);
+        Assert.Null(monitor.Art);
+    }
+
+    // with no item identifiers, a same-titled track by another artist is still a new track for the cover
+    [Fact]
+    public void SameTitleByAnotherArtistDoesNotKeepTheCover()
+    {
+        var monitor = new MediaMonitor(NullLogger<MediaMonitor>.Instance);
+        var png = Convert.ToBase64String([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+        const string template = """{"kMRMediaRemoteNowPlayingInfoTitle":"Intro","kMRMediaRemoteNowPlayingInfoArtist":"__ARTIST__","kMRMediaRemoteNowPlayingInfoClientBundleIdentifier":"com.deezer.deezer-desktop","kMRMediaRemoteNowPlayingInfoDuration":120,"kMRMediaRemoteNowPlayingInfoElapsedTime":10,"kMRMediaRemoteNowPlayingInfoPlaybackRate":1__ART__}""";
+        string Json(string artist, bool art) => template.Replace("__ARTIST__", artist)
+            .Replace("__ART__", art ? $$""" ,"kMRMediaRemoteNowPlayingInfoArtworkData":"{{png}}" """ : "");
+        var t0 = DateTimeOffset.UtcNow;
+
+        Assert.Equal(1, monitor.ReadMacSystemMedia(Json("First", true), t0).Item1!.ArtId);
+        var next = monitor.ReadMacSystemMedia(Json("Second", false), t0.AddMilliseconds(500)).Item1!;
+        Assert.Equal(0, next.ArtId);
+        Assert.Null(monitor.Art);
+    }
+
+    // a reading of the same identified track that drops its artist and album along with the artwork keeps the cover
+    [Fact]
+    public void IdentifiedTrackKeepsTheCoverWhenMetadataDropsOut()
+    {
+        var monitor = new MediaMonitor(NullLogger<MediaMonitor>.Instance);
+        var png = Convert.ToBase64String([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+        var full = $$"""{"kMRMediaRemoteNowPlayingInfoTitle":"Track","kMRMediaRemoteNowPlayingInfoArtist":"Artist","kMRMediaRemoteNowPlayingInfoAlbum":"Album","kMRMediaRemoteNowPlayingInfoClientBundleIdentifier":"com.deezer.deezer-desktop","kMRMediaRemoteNowPlayingInfoUniqueIdentifier":"track-1","kMRMediaRemoteNowPlayingInfoDuration":120,"kMRMediaRemoteNowPlayingInfoElapsedTime":10,"kMRMediaRemoteNowPlayingInfoPlaybackRate":1,"kMRMediaRemoteNowPlayingInfoArtworkData":"{{png}}"}""";
+        const string bare = """{"kMRMediaRemoteNowPlayingInfoTitle":"Track","kMRMediaRemoteNowPlayingInfoClientBundleIdentifier":"com.deezer.deezer-desktop","kMRMediaRemoteNowPlayingInfoUniqueIdentifier":"track-1","kMRMediaRemoteNowPlayingInfoDuration":120,"kMRMediaRemoteNowPlayingInfoElapsedTime":10,"kMRMediaRemoteNowPlayingInfoPlaybackRate":1}""";
+        var t0 = DateTimeOffset.UtcNow;
+
+        Assert.Equal(1, monitor.ReadMacSystemMedia(full, t0).Item1!.ArtId);
+        Assert.Equal(1, monitor.ReadMacSystemMedia(bare, t0.AddMilliseconds(500)).Item1!.ArtId);
+        Assert.NotNull(monitor.Art);
     }
 
     // Chromium-based browsers on Linux hand MPRIS a temp file whose six random characters look like an extension (#1216)

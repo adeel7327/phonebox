@@ -659,10 +659,10 @@ public sealed class AntigravityTests
     }
 
     /// <summary>
-    /// Verifies that single-group quota responses use standard 5-hour session and weekly labels.
+    /// Verifies that a lone group still names its models, so a missing group is not read as all quota used (#1535).
     /// </summary>
     [Fact]
-    public void ParseAntigravityLimits_SingleGroup_UsesSimpleLabels()
+    public void ParseAntigravityLimits_SingleGroup_KeepsGroupName()
     {
         var json = """
         {
@@ -694,13 +694,53 @@ public sealed class AntigravityTests
         var limits = QuotaMonitor.ParseAntigravityLimits(doc.RootElement);
 
         Assert.Equal(2, limits.Count);
-        Assert.Equal("5-hour session", limits[0].Label);
+        Assert.Equal("5-hour (Gemini)", limits[0].Label);
         Assert.Equal(98.0, limits[0].Percent);
         Assert.Equal("critical", limits[0].Severity);
 
-        Assert.Equal("Weekly", limits[1].Label);
+        Assert.Equal("Weekly (Gemini)", limits[1].Label);
         Assert.Equal(20.0, limits[1].Percent);
         Assert.Equal("normal", limits[1].Severity);
+    }
+
+    // agy 1.1.20 /usage with Antigravity 2.39 (#1535): only the Claude/GPT group, its 5-hour bucket paused while the
+    // weekly limit is reached
+    internal const string Agy239UsageReply = """
+        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Claude and GPT models","buckets":[
+          {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-14T08:00:00Z"},
+          {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}
+        """;
+
+    [Fact]
+    public void ACliReplyWithOnlyTheClaudeGroupIsLabelledAndSkipsThePausedBucket()
+    {
+        using var doc = JsonDocument.Parse(Agy239UsageReply);
+        var limit = Assert.Single(QuotaMonitor.ParseAntigravityLimits(doc.RootElement));
+        Assert.Equal("Weekly (Claude/GPT)", limit.Label);
+        Assert.Equal(100.0, limit.Percent);
+        Assert.Equal("critical", limit.Severity);
+    }
+
+    [Fact]
+    public void ADisabledBucketIsSkippedEvenWhenItReportsUsage()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"groups":[{"displayName":"Gemini Models","buckets":[
+              {"bucketId":"gemini-5h","window":"5h","disabled":true,"remainingFraction":0},
+              {"bucketId":"gemini-weekly","window":"weekly","disabled":false,"remainingFraction":0.79}]}]}
+            """);
+        var limit = Assert.Single(QuotaMonitor.ParseAntigravityLimits(doc.RootElement));
+        Assert.Equal("Weekly (Gemini)", limit.Label);
+        Assert.Equal(21.0, limit.Percent);
+    }
+
+    [Fact]
+    public void AGroupWithoutANameKeepsThePlainLabels()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"groups":[{"buckets":[{"bucketId":"x-weekly","window":"weekly","remainingFraction":0.5}]}]}
+            """);
+        Assert.Equal("Weekly", Assert.Single(QuotaMonitor.ParseAntigravityLimits(doc.RootElement)).Label);
     }
 
     /// <summary>
@@ -876,6 +916,34 @@ public sealed class AntigravityTests
                 : new ToolProcess.Result(exitCode, stdout, "")));
         Assert.Equal(QuotaMonitor.AntigravityCliOutcome.AuthRequired, read.Outcome);
         Assert.Null(read.Provider);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task AValidUsageReplyWinsOverSignInWordingOnStdErr(int exitCode)
+    {
+        var read = await QuotaMonitor.ReadAntigravityCliOutcomeAsync("agy", CancellationToken.None, (start, _, _) =>
+            Task.FromResult(start.ArgumentList[0] == "--version"
+                ? new ToolProcess.Result(0, "1.1.20", "")
+                : new ToolProcess.Result(exitCode, Agy239UsageReply, "Authentication required (cached credential refreshed)")),
+            signedIn: true);
+        Assert.Equal(QuotaMonitor.AntigravityCliOutcome.Ok, read.Outcome);
+        Assert.Equal("Weekly (Claude/GPT)", Assert.Single(read.Provider!.Limits).Label);
+    }
+
+    [Fact]
+    public async Task AUsageReplyWithOnlyPausedBucketsIsUnavailableNotSignedOut()
+    {
+        var read = await QuotaMonitor.ReadAntigravityCliOutcomeAsync("agy", CancellationToken.None, (start, _, _) =>
+            Task.FromResult(start.ArgumentList[0] == "--version"
+                ? new ToolProcess.Result(0, "1.1.20", "")
+                : new ToolProcess.Result(0, """
+                    {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Claude and GPT models",
+                    "buckets":[{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}
+                    """, "")),
+            signedIn: true);
+        Assert.Equal(QuotaMonitor.AntigravityCliOutcome.Unavailable, read.Outcome);
     }
 
     [Fact]
@@ -1221,6 +1289,21 @@ public sealed class AntigravityCliProcessTests
             "exec sleep 60"),
             TimeSpan.FromSeconds(20),
             cts.Token));
+    }
+
+    [Fact]
+    public async Task UsageRunnerKeepsAValidUsageReplyWhenStdErrMentionsSignIn()
+    {
+        // #1535: stdout holds the usage reply, stderr then prints sign-in wording and agy exits normally
+        var json = AntigravityTests.Agy239UsageReply.ReplaceLineEndings("");
+        var run = await QuotaMonitor.RunAntigravityUsageProcessAsync(Shell(
+            "[Console]::Out.Write('" + json + "'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 500; [Console]::Error.WriteLine('Authentication required. Please visit the URL to log in:'); [Console]::Error.Flush()",
+            "printf '%s' '" + json + "'; sleep 0.5; echo 'Authentication required. Please visit the URL to log in:' >&2"),
+            TimeSpan.FromSeconds(20),
+            CancellationToken.None);
+        Assert.False(run.AuthRequired);
+        Assert.NotNull(run.Result);
+        Assert.NotNull(QuotaMonitor.AntigravityUsageLimits(run.Result!.Output));
     }
 
     [Fact]
