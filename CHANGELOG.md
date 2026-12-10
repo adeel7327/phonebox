@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Grok quota account (#1558, [thuysinh4u](https://github.com/thuysinh4u))**: when `~/.grok/auth.json` holds
-  sign-ins of more than one account, the Grok card uses the one that expires last, the sign-in the Grok CLI refreshed
-  most recently, instead of the first in the file, which could be an earlier account's and show its plan (such as
+  sign-ins of more than one account, the Grok card uses the one that expires last (SuperGrok sign-ins still come
+  before legacy ones), the sign-in the Grok CLI refreshed most recently, instead of the first in the file, which could be an earlier account's and show its plan (such as
   **Free**) and usage.
 
 ## 0.11.0 — 2026-12-09
