@@ -53,7 +53,7 @@ public sealed partial class QuotaMonitor
         string? json = null;
         try
         {
-            if (File.Exists(GrokAuthPath)) json = await File.ReadAllTextAsync(GrokAuthPath, ct);
+            if (File.Exists(GrokAuthPath)) json = await SharedFile.ReadAllTextAsync(GrokAuthPath, ct);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

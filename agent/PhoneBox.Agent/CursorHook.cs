@@ -208,7 +208,7 @@ public static class CursorHook
         try
         {
             if (!File.Exists(path)) return 0;
-            var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            var root = JsonNode.Parse(SharedFile.ReadAllText(path), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             return root is JsonObject obj && obj["hooks"] is JsonObject hooks
                 ? Events.Count(ev => hooks[ev] is JsonArray list && list.Any(IsOurs))
                 : 0;
@@ -236,7 +236,7 @@ public static class CursorHook
             JsonObject root;
             // read directly: File.Exists also answers false when the share or the file cannot be reached
             string? text;
-            try { text = File.ReadAllText(path); }
+            try { text = SharedFile.ReadAllText(path); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { text = null; }
             // a Linux symlink seen through \\wsl.localhost: writing would put a file with only the hooks in its place
             if (text is null && WslHookInstalls.UnreadableEntry(path))
