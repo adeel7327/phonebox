@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Grok quota account (#1558, [thuysinh4u](https://github.com/thuysinh4u))**: when `~/.grok/auth.json` holds
+  sign-ins of more than one account, the Grok card uses the one that expires last, the sign-in the Grok CLI refreshed
+  most recently, instead of the first in the file, which could be an earlier account's and show its plan (such as
+  **Free**) and usage.
+
 ## 0.11.0 — 2026-12-09
 
 - **Custom fonts (#1405, #1495, [enesoglu](https://github.com/enesoglu))**: upload a TTF, OTF or WOFF2 file up to 4 MB
