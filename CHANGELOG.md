@@ -6,7 +6,9 @@
   Claude Code's `.credentials.json` (also in WSL), Grok's `auth.json`, and the settings, hook and session files of
   Claude Code, Codex, Cursor, Pi, OpenCode, Vibe and WorkBuddy are opened with delete sharing and closed at once, so on
   Windows the owner can delete the file and move a new one in while PhoneBox reads it. Before, that delete failed, and a
-  save through a temp file could leave Claude Code's renewed token behind and sign it out later.
+  save through a temp file could leave Claude Code's renewed token behind and sign it out later. A plain rename over an
+  open file still fails on Windows, so the Claude and Grok sign-in files are now opened only when their time or size
+  changed since the last read, instead of on every quota check.
 
 ## 0.11.0 — 2026-12-09
 

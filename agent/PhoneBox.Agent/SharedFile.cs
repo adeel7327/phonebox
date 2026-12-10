@@ -54,3 +54,45 @@ internal static class SharedFile
         return [.. lines];
     }
 }
+
+/// <summary>
+/// The last text read from each file, kept with the file's last write time and length. A read whose file still has
+/// both answers from memory without opening it, so a file checked on a timer is not held open each time its owner may
+/// be saving it: on Windows even FileShare.Delete does not let the owner rename a new file over one that is open
+/// (#1559). The time and length come from metadata calls that hold no handle; any save changes the time, so a new
+/// sign-in is read on the next check. A file that changes between those calls and the read is read again next time.
+/// A file written in the last few seconds is not remembered: timestamps can be coarse (a few milliseconds on Linux, two
+/// seconds on FAT), and a second save of the same length within one tick would otherwise go unseen.
+/// </summary>
+internal sealed class SharedFileTextCache
+{
+    private static readonly TimeSpan Settled = TimeSpan.FromSeconds(5);
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, (DateTime Written, long Length, string Text)> _texts = new(StringComparer.Ordinal);
+
+    /// <summary>How many times a file was opened: a hook for tests.</summary>
+    internal int Opens;
+
+    /// <summary>Like SharedFile.ReadAllTextAsync, with the same exceptions, but an unchanged file is not opened.</summary>
+    internal async Task<string> ReadAllTextAsync(string path, CancellationToken ct = default)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            lock (_gate) _texts.Remove(path);
+            throw new FileNotFoundException("The file is not there.", path);
+        }
+        var key = (info.LastWriteTimeUtc, info.Length);
+        lock (_gate)
+            if (_texts.TryGetValue(path, out var known) && (known.Written, known.Length) == key) return known.Text;
+        var readAt = DateTime.UtcNow;
+        Interlocked.Increment(ref Opens);
+        var text = await SharedFile.ReadAllTextAsync(path, ct);
+        lock (_gate)
+        {
+            if (readAt - key.LastWriteTimeUtc > Settled) _texts[path] = (key.LastWriteTimeUtc, key.Length, text);
+            else _texts.Remove(path);
+        }
+        return text;
+    }
+}

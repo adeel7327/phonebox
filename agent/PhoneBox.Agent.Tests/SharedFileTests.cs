@@ -88,3 +88,62 @@ public sealed class SharedFileTests : IDisposable
         Assert.Throws<DirectoryNotFoundException>(() => SharedFile.ReadAllText(Path.Combine(_dir, "no", "none.json")));
     }
 }
+
+public sealed class SharedFileTextCacheTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("phonebox-shared-cache-").FullName;
+    private string File1 => Path.Combine(_dir, ".credentials.json");
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private void Save(string text, DateTime writtenUtc)
+    {
+        File.WriteAllText(File1, text);
+        File.SetLastWriteTimeUtc(File1, writtenUtc);
+    }
+
+    [Fact]
+    public async Task AnUnchangedFileIsNotOpenedAndAChangedOneIsReadAgain()
+    {
+        var cache = new SharedFileTextCache();
+        Save("token-1", DateTime.UtcNow.AddMinutes(-10));
+        Assert.Equal("token-1", await cache.ReadAllTextAsync(File1));
+        Assert.Equal("token-1", await cache.ReadAllTextAsync(File1));
+        Assert.Equal(1, cache.Opens);
+
+        Save("token-2", DateTime.UtcNow.AddMinutes(-5)); // same length, new time
+        Assert.Equal("token-2", await cache.ReadAllTextAsync(File1));
+        Assert.Equal(2, cache.Opens);
+
+        Save("token-22", DateTime.UtcNow.AddMinutes(-5)); // same time, new length
+        Assert.Equal("token-22", await cache.ReadAllTextAsync(File1));
+        Assert.Equal(3, cache.Opens);
+    }
+
+    [Fact]
+    public async Task AFileWrittenJustNowIsReadEachTime()
+    {
+        // a coarse timestamp could hide a second save of the same length within the same tick
+        var cache = new SharedFileTextCache();
+        Save("token-1", DateTime.UtcNow);
+        await cache.ReadAllTextAsync(File1);
+        await cache.ReadAllTextAsync(File1);
+        Assert.Equal(2, cache.Opens);
+    }
+
+    [Fact]
+    public async Task AMissingFileThrowsAndIsForgotten()
+    {
+        var cache = new SharedFileTextCache();
+        Save("token-1", DateTime.UtcNow.AddMinutes(-10));
+        await cache.ReadAllTextAsync(File1);
+        File.Delete(File1);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => cache.ReadAllTextAsync(File1));
+        Save("token-1", DateTime.UtcNow.AddMinutes(-10)); // back with the same time and length: read, not remembered
+        Assert.Equal("token-1", await cache.ReadAllTextAsync(File1));
+        Assert.Equal(2, cache.Opens);
+    }
+}
